@@ -1,0 +1,47 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local environments
+.env
+.venv/
+venv/
+env/
+
+# Editor and OS metadata
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Training outputs and experiment artifacts
+output-test/
+runs/
+**/output-test/
+**/runs/
+events.out.tfevents*
+*.log
+
+# Model weights and exported inference binaries
+*.pth
+*.pt
+*.onnx
+*.engine
+*.trt
+
+# Large local datasets
+data/
+datasets/
+
+# Build products
+build/
+install/
+log/
+**/build/
+**/install/
+**/log/
+
+# Misc generated files
+*.tmp
+*.bak
