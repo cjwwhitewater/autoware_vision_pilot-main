@@ -38,7 +38,7 @@
 | `v0.1.0` | 2026-05-13 | 历史本地修改 | `model_components/scene_context.py`、`data_utils/load_data_scene_seg.py`、`training/scene_seg_trainer.py`、`training/train_scene_seg.py`、`training/test_validate_scene_seg.py` | 完成 SceneSeg 训练工程化修复：真实 batch、DataLoader、向量化标签/IoU/可视化、可恢复 checkpoint。 | 已通过语法与离线分析脚本验证，服务器 CE baseline 已验证有效。 |
 | `v0.2.0` | 2026-05-19 至 2026-05-21 | 历史本地修改 | `training/scene_seg_trainer.py`、`training/train_scene_seg.py` | 增加 loss ablation 入口：`weighted_ce`、`weighted_ce_dice`、`weighted_focal`、`weighted_focal_dice`，并增加 per-domain validation、best overall / best foreground 记录。 | CE baseline 已完成。 |
 | `v0.2.1` | 2026-05-21 至 2026-05-24 | 历史本地修改 | `training/scene_seg_trainer.py` | 加固 CE+Dice：Dice 不再构造 one-hot，CE/Focal/Dice 共用 `log_softmax`，移除 `probs.new_tensor(0.0)` 累加点，增加 loss 有限性调试检查。 | CE+Dice 严格对照仍需继续定位长时间 CUDA 异常。 |
-| `v0.3.0` | 2026-05-29 | 待填写 | 仓库根目录、`README.md`、`.gitignore`、`LICENSE`、`my_requirements.txt`、`NK-POV-README.md` | 将 GitHub 仓库范围收敛为 `Models`，补充共享环境配置和协作文档。 | 待组员拉取并确认可运行。 |
+| `v0.3.0` | 2026-05-29 | f1a7087 | 仓库根目录、`README.md`、`.gitignore`、`LICENSE`、`my_requirements.txt`、`NK-POV-README.md` | 将 GitHub 仓库范围收敛为 `Models`，补充共享环境配置和协作文档。 | 待组员拉取并确认可运行。 |
 
 ## 4. SceneSeg 当前任务定位
 
