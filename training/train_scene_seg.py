@@ -79,13 +79,42 @@ def _log_run_header(args, log_path):
     print('=' * 80)
 
 
-def _dataset_paths(root):
+def _cuda_memory_stats():
+    if not torch.cuda.is_available():
+        return None
+    device = torch.cuda.current_device()
     return {
-        'ACDC': (root + 'ACDC/gt_masks/', root + 'ACDC/images/'),
-        'IDDAW': (root + 'IDDAW/gt_masks/', root + 'IDDAW/images/'),
-        'MUSES': (root + 'MUSES/gt_masks/', root + 'MUSES/images/'),
-        'MAPILLARY': (root + 'Mapillary_Vistas/gt_masks/', root + 'Mapillary_Vistas/images/'),
-        'COMMA10K': (root + 'comma10k/gt_masks/', root + 'comma10k/images/'),
+        'allocated_mb': torch.cuda.memory_allocated(device) / (1024 ** 2),
+        'reserved_mb': torch.cuda.memory_reserved(device) / (1024 ** 2),
+        'max_allocated_mb': torch.cuda.max_memory_allocated(device) / (1024 ** 2),
+        'max_reserved_mb': torch.cuda.max_memory_reserved(device) / (1024 ** 2),
+    }
+
+
+def _log_cuda_memory(label):
+    stats = _cuda_memory_stats()
+    if stats is None:
+        return
+    print(
+        f"CUDA memory [{label}]: "
+        f"allocated={stats['allocated_mb']:.1f} MiB, "
+        f"reserved={stats['reserved_mb']:.1f} MiB, "
+        f"max_allocated={stats['max_allocated_mb']:.1f} MiB, "
+        f"max_reserved={stats['max_reserved_mb']:.1f} MiB"
+    )
+
+
+def _dataset_paths(root):
+    root_path = Path(root).expanduser()
+    return {
+        'ACDC': (root_path / 'ACDC' / 'gt_masks', root_path / 'ACDC' / 'images'),
+        'IDDAW': (root_path / 'IDDAW' / 'gt_masks', root_path / 'IDDAW' / 'images'),
+        'MUSES': (root_path / 'MUSES' / 'gt_masks', root_path / 'MUSES' / 'images'),
+        'MAPILLARY': (
+            root_path / 'Mapillary_Vistas' / 'gt_masks',
+            root_path / 'Mapillary_Vistas' / 'images',
+        ),
+        'COMMA10K': (root_path / 'comma10k' / 'gt_masks', root_path / 'comma10k' / 'images'),
     }
 
 
@@ -207,7 +236,15 @@ def _log_validation_metrics(trainer, metrics, tag_prefix):
     )
 
 
-def _write_metrics_json(metrics_path, trainer, epoch, current_metrics, per_domain_metrics, sampling_config):
+def _write_metrics_json(
+    metrics_path,
+    trainer,
+    epoch,
+    current_metrics,
+    per_domain_metrics,
+    sampling_config,
+    loader_config,
+):
     payload = {
         'last_validation': {
             'epoch': epoch,
@@ -248,6 +285,10 @@ def _write_metrics_json(metrics_path, trainer, epoch, current_metrics, per_domai
             'weights': 'best_foreground.pth',
             'resume_checkpoint': 'best_foreground_resume.pth',
         },
+        'latest_epoch_checkpoint': {
+            'weights': 'latest_epoch.pth',
+            'resume_checkpoint': 'latest_epoch_resume.pth',
+        },
         'loss_config': {
             'loss_type': trainer.loss_type,
             'dice_weight': trainer.dice_weight,
@@ -257,6 +298,7 @@ def _write_metrics_json(metrics_path, trainer, epoch, current_metrics, per_domai
             'debug_loss_checks': trainer.debug_loss_checks,
         },
         'sampling_config': sampling_config,
+        'loader_config': loader_config,
     }
 
     with open(metrics_path, 'w', encoding='utf-8') as metrics_file:
@@ -277,15 +319,21 @@ def main():
     parser.add_argument('--grad-accum-steps', dest='grad_accum_steps', type=int, default=1,
                         help='number of gradient accumulation steps')
     parser.add_argument('--num-workers', dest='num_workers', type=int, default=4,
-                        help='DataLoader worker processes')
+                        help='training DataLoader worker processes')
+    parser.add_argument('--val-num-workers', dest='val_num_workers', type=int, default=0,
+                        help='validation DataLoader worker processes; 0 avoids extra worker memory spikes')
+    parser.add_argument('--val-batch-size', dest='val_batch_size', type=int, default=0,
+                        help='validation batch size; defaults to --batch-size when <=0')
     parser.add_argument('--num-epochs', dest='num_epochs', type=int, default=10,
                         help='total training epochs')
     parser.add_argument('--log-every', dest='log_every', type=int, default=250,
                         help='log training loss every N optimizer steps')
     parser.add_argument('--vis-every', dest='vis_every', type=int, default=1000,
-                        help='log visualization every N optimizer steps')
+                        help='log visualization every N optimizer steps; set <=0 to disable')
     parser.add_argument('--val-every', dest='val_every', type=int, default=8000,
                         help='run validation every N optimizer steps')
+    parser.add_argument('--save-step-checkpoints', dest='save_step_checkpoints', action='store_true',
+                        help='also save legacy iter_* checkpoints after each validation')
     parser.add_argument('--loss-type', dest='loss_type', default='weighted_ce_dice',
                         choices=['weighted_ce', 'weighted_ce_dice', 'weighted_focal', 'weighted_focal_dice'],
                         help='training loss; weighted_ce keeps the previous behavior')
@@ -306,6 +354,12 @@ def main():
                         help='disable stdout/stderr file logging')
     parser.add_argument('--debug-loss-checks', dest='debug_loss_checks', action='store_true',
                         help='synchronize finite checks around loss tensors for short CUDA debugging runs')
+    parser.add_argument('--disable-pin-memory', dest='disable_pin_memory', action='store_true',
+                        help='disable pinned host memory in DataLoaders')
+    parser.add_argument('--log-cuda-memory', dest='log_cuda_memory', action='store_true',
+                        help='print CUDA allocated/reserved memory around validation and checkpoints')
+    parser.add_argument('--empty-cache-after-validation', dest='empty_cache_after_validation', action='store_true',
+                        help='call torch.cuda.empty_cache() after validation/checkpoint for memory debugging')
     args = parser.parse_args()
 
     root = args.root
@@ -331,7 +385,13 @@ def main():
     print('Validation samples by dataset:', val_sample_counts)
     print('Sampling strategy:', args.sampling_strategy)
 
-    pin_memory = torch.cuda.is_available()
+    pin_memory = torch.cuda.is_available() and not args.disable_pin_memory
+    val_batch_size = args.val_batch_size if args.val_batch_size > 0 else args.batch_size
+    print('Training DataLoader workers:', args.num_workers)
+    print('Validation DataLoader workers:', args.val_num_workers)
+    print('Training batch size:', args.batch_size)
+    print('Validation batch size:', val_batch_size)
+    print('Pin memory:', pin_memory)
     train_sampler = None
     shuffle_train = True
     if args.sampling_strategy == 'dataset_balanced':
@@ -351,9 +411,9 @@ def main():
     val_loaders = {
         dataset_name: DataLoader(
             val_dataset,
-            batch_size=args.batch_size,
+            batch_size=val_batch_size,
             shuffle=False,
-            num_workers=args.num_workers,
+            num_workers=args.val_num_workers,
             pin_memory=pin_memory,
             persistent_workers=False,
             drop_last=False,
@@ -367,6 +427,18 @@ def main():
         'val_sample_counts': val_sample_counts,
         'epoch_num_samples': len(train_dataset),
     }
+    loader_config = {
+        'train_batch_size': args.batch_size,
+        'val_batch_size': val_batch_size,
+        'train_num_workers': args.num_workers,
+        'val_num_workers': args.val_num_workers,
+        'pin_memory': pin_memory,
+        'persistent_train_workers': args.num_workers > 0,
+        'persistent_val_workers': False,
+        'visualization_every_steps': args.vis_every,
+        'empty_cache_after_validation': args.empty_cache_after_validation,
+        'save_step_checkpoints': args.save_step_checkpoints,
+    }
 
     trainer = SceneSegTrainer(
         checkpoint_path=args.checkpoint_path,
@@ -379,6 +451,8 @@ def main():
         debug_loss_checks=args.debug_loss_checks,
     )
     trainer.zero_grad()
+    if args.log_cuda_memory:
+        _log_cuda_memory('after trainer init')
 
     for epoch in range(trainer.start_epoch, args.num_epochs):
         trainer.set_train_mode()
@@ -399,7 +473,7 @@ def main():
             if trainer.global_step % args.log_every == 0:
                 trainer.log_loss(trainer.global_step, loss)
 
-            if trainer.global_step % args.vis_every == 0:
+            if args.vis_every > 0 and trainer.global_step % args.vis_every == 0:
                 trainer.save_visualization(
                     trainer.global_step,
                     images[0],
@@ -409,6 +483,8 @@ def main():
 
             if trainer.global_step % args.val_every == 0:
                 print('Validating')
+                if args.log_cuda_memory:
+                    _log_cuda_memory('before validation')
                 trainer.set_eval_mode()
 
                 aggregate_totals = _empty_metric_totals()
@@ -433,18 +509,21 @@ def main():
 
                 aggregate_metrics = _finalize_metrics(aggregate_totals, aggregate_sample_count)
                 _log_validation_metrics(trainer, aggregate_metrics, tag_prefix='Val')
+                if args.log_cuda_memory:
+                    _log_cuda_memory('after validation')
                 improved_overall, improved_foreground = trainer.update_best_metrics(
                     aggregate_metrics['overall'],
                     aggregate_metrics['fg'],
                 )
                 aggregate_metrics['samples'] = aggregate_sample_count
 
-                checkpoint_stem = os.path.join(
-                    model_save_root_path,
-                    f'iter_{trainer.global_step:07d}_epoch_{epoch + 1:02d}',
-                )
-                trainer.save_weights(checkpoint_stem + '.pth')
-                trainer.save_checkpoint(checkpoint_stem + '_resume.pth', epoch + 1)
+                if args.save_step_checkpoints:
+                    checkpoint_stem = os.path.join(
+                        model_save_root_path,
+                        f'iter_{trainer.global_step:07d}_epoch_{epoch + 1:02d}',
+                    )
+                    trainer.save_weights(checkpoint_stem + '.pth')
+                    trainer.save_checkpoint(checkpoint_stem + '_resume.pth', epoch + 1)
 
                 if improved_overall:
                     print('Saving best overall checkpoint')
@@ -469,15 +548,19 @@ def main():
                     aggregate_metrics,
                     per_domain_metrics,
                     sampling_config,
+                    loader_config,
                 )
+                if args.log_cuda_memory:
+                    _log_cuda_memory('after checkpoint')
+                if args.empty_cache_after_validation and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    if args.log_cuda_memory:
+                        _log_cuda_memory('after empty_cache')
                 trainer.set_train_mode()
 
-        epoch_stem = os.path.join(
-            model_save_root_path,
-            f'scene_seg_epoch_{epoch + 1}_step_{trainer.global_step}',
-        )
-        trainer.save_weights(epoch_stem + '.pth')
-        trainer.save_checkpoint(epoch_stem + '_resume.pth', epoch + 1)
+        print('Saving latest epoch checkpoint')
+        trainer.save_weights(os.path.join(model_save_root_path, 'latest_epoch.pth'))
+        trainer.save_checkpoint(os.path.join(model_save_root_path, 'latest_epoch_resume.pth'), epoch + 1)
 
     trainer.cleanup()
     print('SceneSeg training run completed:', datetime.datetime.now().isoformat(timespec='seconds'))

@@ -185,6 +185,20 @@ class SceneSegTorchDataset(Dataset):
         self.apply_augmentations = apply_augmentations
         self.image_mean = torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(3, 1, 1)
         self.image_std = torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(3, 1, 1)
+        self._augmenter = None
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state['_augmenter'] = None
+        return state
+
+    def _get_augmenter(self):
+        if self._augmenter is None:
+            self._augmenter = Augmentations(
+                is_train=self.apply_augmentations,
+                data_type='SEGMENTATION',
+            )
+        return self._augmenter
 
     def __len__(self):
         if self.split == 'train':
@@ -198,10 +212,7 @@ class SceneSegTorchDataset(Dataset):
             image, gt, class_weights = self.loader.getItemVal(index)
 
         gt_hwc = np.stack((gt[1], gt[2], gt[3]), axis=2).astype(np.uint8)
-        augmenter = Augmentations(
-            is_train=self.apply_augmentations,
-            data_type='SEGMENTATION',
-        )
+        augmenter = self._get_augmenter()
         image_aug, gt_aug = augmenter.applyTransformSeg(image=image, ground_truth=gt_hwc)
 
         image_tensor = torch.from_numpy(

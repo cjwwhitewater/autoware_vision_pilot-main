@@ -39,6 +39,8 @@
 | `v0.2.0` | 2026-05-19 至 2026-05-21 | 历史本地修改 | `training/scene_seg_trainer.py`、`training/train_scene_seg.py` | 增加 loss ablation 入口：`weighted_ce`、`weighted_ce_dice`、`weighted_focal`、`weighted_focal_dice`，并增加 per-domain validation、best overall / best foreground 记录。 | CE baseline 已完成。 |
 | `v0.2.1` | 2026-05-21 至 2026-05-24 | 历史本地修改 | `training/scene_seg_trainer.py` | 加固 CE+Dice：Dice 不再构造 one-hot，CE/Focal/Dice 共用 `log_softmax`，移除 `probs.new_tensor(0.0)` 累加点，增加 loss 有限性调试检查。 | CE+Dice 严格对照仍需继续定位长时间 CUDA 异常。 |
 | `v0.3.0` | 2026-05-29 | f1a7087 | 仓库根目录、`README.md`、`.gitignore`、`LICENSE`、`my_requirements.txt`、`NK-POV-README.md` | 将 GitHub 仓库范围收敛为 `Models`，补充共享环境配置和协作文档。 | 待组员拉取并确认可运行。 |
+| `v0.3.1` | 2026-06-02 | 待提交 | `training/train_scene_seg.py`、`training/test_validate_scene_seg.py`、`data_utils/load_data_scene_seg.py` | 针对 validation 阶段 worker / 页面文件 / 显存峰值问题增加稳定性开关：训练和验证 worker 分离、validation batch 独立设置、可关闭 pin memory / visualization、CUDA memory 日志、validation 后可选 empty cache，并将 Augmentations 改为每进程懒加载复用。 | 待在 4060 8GB 和 3080 10GB 环境复跑验证。 |
+| `v0.3.2` | 2026-06-12 | 待提交 | `training/train_scene_seg.py`、`analysis/analyze_sceneseg_run.py`、`analysis/analyze_sceneseg_run_light.py` | 将新实验输出根目录迁移到 `D:/个人/组内/POV-output`；默认只保留 `best_overall`、`best_foreground` 和滚动覆盖的 `latest_epoch` checkpoint，旧式 `iter_*` 改为 `--save-step-checkpoints` 可选；补充轻量分析脚本以适配无 pandas 环境。 | Clean CE+Dice A 已完成并归档，后续进入 loss ablation。 |
 
 ## 4. SceneSeg 当前任务定位
 
@@ -253,38 +255,34 @@ weighted CE 是逐像素分类目标，容易优化，但不一定直接对应 I
 
 ## 8. 推荐训练指令
 
-以下命令假设当前工作目录就是 GitHub 仓库根目录，也就是本文件所在的 `Models` 目录。请把 `E:\path\to\processed_root\` 替换为实际处理好的数据根目录。该根目录下应包含 `ACDC/`、`IDDAW/`、`MUSES/`、`Mapillary_Vistas/`、`comma10k/` 等子目录。
+以下命令假设当前工作目录就是 GitHub 仓库根目录，也就是本文件所在的 `Models` 目录。请把 `E:/path/to/processed_root` 替换为实际处理好的数据根目录。该根目录下应包含 `ACDC/`、`IDDAW/`、`MUSES/`、`Mapillary_Vistas/`、`comma10k/` 等子目录。新实验建议统一保存到 `D:/个人/组内/POV-output`，避免继续堆到旧的 `output-test` 中。
 
 ### 8.1 工程修复后的 CE baseline
 
 PowerShell：
 
 ```powershell
-python training/train_scene_seg.py `
-  -s output-test/scene_seg_ckpt_engineering_ce/ `
-  -r E:\path\to\processed_root\ `
-  --batch-size 4 `
-  --grad-accum-steps 1 `
-  --num-workers 4 `
-  --num-epochs 10 `
-  --loss-type weighted_ce `
-  --class-weight-max 0 `
-  --sampling-strategy dataset_balanced
+python training/train_scene_seg.py -s D:/个人/组内/POV-output/scene_seg_ckpt_engineering_ce/ -r E:/path/to/processed_root --batch-size 4 --val-batch-size 2 --grad-accum-steps 1 --num-workers 4 --val-num-workers 0 --num-epochs 10 --loss-type weighted_ce --class-weight-max 0 --sampling-strategy dataset_balanced --vis-every 0 --disable-pin-memory --empty-cache-after-validation
 ```
 
 Linux / bash：
 
 ```bash
 python training/train_scene_seg.py \
-  -s output-test/scene_seg_ckpt_engineering_ce/ \
+  -s /path/to/POV-output/scene_seg_ckpt_engineering_ce/ \
   -r /path/to/processed_root/ \
   --batch-size 4 \
+  --val-batch-size 2 \
   --grad-accum-steps 1 \
   --num-workers 4 \
+  --val-num-workers 0 \
   --num-epochs 10 \
   --loss-type weighted_ce \
   --class-weight-max 0 \
-  --sampling-strategy dataset_balanced
+  --sampling-strategy dataset_balanced \
+  --vis-every 0 \
+  --disable-pin-memory \
+  --empty-cache-after-validation
 ```
 
 用途：
@@ -298,35 +296,29 @@ python training/train_scene_seg.py \
 PowerShell：
 
 ```powershell
-python training/train_scene_seg.py `
-  -s output-test/scene_seg_ckpt_engineering_ce_dice/ `
-  -r E:\path\to\processed_root\ `
-  --batch-size 4 `
-  --grad-accum-steps 1 `
-  --num-workers 4 `
-  --num-epochs 10 `
-  --loss-type weighted_ce_dice `
-  --dice-weight 0.5 `
-  --foreground-dice-weight 2.0 `
-  --class-weight-max 0 `
-  --sampling-strategy dataset_balanced
+python training/train_scene_seg.py -s D:/个人/组内/POV-output/scene_seg_ckpt_engineering_ce_dice/ -r E:/path/to/processed_root --batch-size 4 --val-batch-size 2 --grad-accum-steps 1 --num-workers 4 --val-num-workers 0 --num-epochs 10 --loss-type weighted_ce_dice --dice-weight 0.5 --foreground-dice-weight 2.0 --class-weight-max 0 --sampling-strategy dataset_balanced --vis-every 0 --disable-pin-memory --empty-cache-after-validation
 ```
 
 Linux / bash：
 
 ```bash
 python training/train_scene_seg.py \
-  -s output-test/scene_seg_ckpt_engineering_ce_dice/ \
+  -s /path/to/POV-output/scene_seg_ckpt_engineering_ce_dice/ \
   -r /path/to/processed_root/ \
   --batch-size 4 \
+  --val-batch-size 2 \
   --grad-accum-steps 1 \
   --num-workers 4 \
+  --val-num-workers 0 \
   --num-epochs 10 \
   --loss-type weighted_ce_dice \
   --dice-weight 0.5 \
   --foreground-dice-weight 2.0 \
   --class-weight-max 0 \
-  --sampling-strategy dataset_balanced
+  --sampling-strategy dataset_balanced \
+  --vis-every 0 \
+  --disable-pin-memory \
+  --empty-cache-after-validation
 ```
 
 用途：
@@ -338,18 +330,7 @@ python training/train_scene_seg.py \
 ### 8.3 从 checkpoint 恢复训练
 
 ```powershell
-python training/train_scene_seg.py `
-  -s output-test/scene_seg_ckpt_engineering_ce_dice_resume/ `
-  -r E:\path\to\processed_root\ `
-  -c output-test/scene_seg_ckpt_engineering_ce_dice/scene_seg_epoch_8_step_66856_resume.pth `
-  --batch-size 4 `
-  --grad-accum-steps 1 `
-  --num-workers 4 `
-  --loss-type weighted_ce_dice `
-  --dice-weight 0.5 `
-  --foreground-dice-weight 2.0 `
-  --class-weight-max 0 `
-  --sampling-strategy dataset_balanced
+python training/train_scene_seg.py -s D:/个人/组内/POV-output/scene_seg_ckpt_engineering_ce_dice_resume/ -r E:/path/to/processed_root -c D:/个人/组内/POV-output/scene_seg_ckpt_engineering_ce_dice/latest_epoch_resume.pth --batch-size 4 --val-batch-size 2 --grad-accum-steps 1 --num-workers 4 --val-num-workers 0 --loss-type weighted_ce_dice --dice-weight 0.5 --foreground-dice-weight 2.0 --class-weight-max 0 --sampling-strategy dataset_balanced --vis-every 0 --disable-pin-memory --empty-cache-after-validation
 ```
 
 如果仍在外层 POV 大目录运行，而不是在 `Models` 仓库根目录运行，把命令里的 `training/train_scene_seg.py` 改为 `Models/training/train_scene_seg.py`。

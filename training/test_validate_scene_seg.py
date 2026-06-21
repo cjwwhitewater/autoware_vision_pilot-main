@@ -13,13 +13,17 @@ from training.scene_seg_trainer import SceneSegTrainer
 
 
 def _make_dataset(root, dataset_name, split):
+    root_path = Path(root).expanduser()
     paths = {
-        'ACDC': (root + 'ACDC/gt_masks/', root + 'ACDC/images/'),
-        'BDD100K': (root + 'BDD100K/gt_masks/', root + 'BDD100K/images/'),
-        'IDDAW': (root + 'IDDAW/gt_masks/', root + 'IDDAW/images/'),
-        'MUSES': (root + 'MUSES/gt_masks/', root + 'MUSES/images/'),
-        'MAPILLARY': (root + 'Mapillary_Vistas/gt_masks/', root + 'Mapillary_Vistas/images/'),
-        'COMMA10K': (root + 'comma10k/gt_masks/', root + 'comma10k/images/'),
+        'ACDC': (root_path / 'ACDC' / 'gt_masks', root_path / 'ACDC' / 'images'),
+        'BDD100K': (root_path / 'BDD100K' / 'gt_masks', root_path / 'BDD100K' / 'images'),
+        'IDDAW': (root_path / 'IDDAW' / 'gt_masks', root_path / 'IDDAW' / 'images'),
+        'MUSES': (root_path / 'MUSES' / 'gt_masks', root_path / 'MUSES' / 'images'),
+        'MAPILLARY': (
+            root_path / 'Mapillary_Vistas' / 'gt_masks',
+            root_path / 'Mapillary_Vistas' / 'images',
+        ),
+        'COMMA10K': (root_path / 'comma10k' / 'gt_masks', root_path / 'comma10k' / 'images'),
     }
     labels_path, images_path = paths[dataset_name]
     return SceneSegTorchDataset(labels_path, images_path, dataset_name, split=split, apply_augmentations=False)
@@ -48,11 +52,13 @@ def main():
                         help='root path to folder where data training data is stored')
     parser.add_argument('--batch-size', dest='batch_size', type=int, default=8,
                         help='evaluation batch size')
-    parser.add_argument('--num-workers', dest='num_workers', type=int, default=4,
-                        help='DataLoader worker processes')
+    parser.add_argument('--num-workers', dest='num_workers', type=int, default=0,
+                        help='DataLoader worker processes; 0 avoids extra worker memory spikes')
+    parser.add_argument('--disable-pin-memory', dest='disable_pin_memory', action='store_true',
+                        help='disable pinned host memory in DataLoaders')
     args = parser.parse_args()
 
-    pin_memory = torch.cuda.is_available()
+    pin_memory = torch.cuda.is_available() and not args.disable_pin_memory
     trainer = SceneSegTrainer(checkpoint_path=args.checkpoint_path)
     trainer.set_eval_mode()
 
